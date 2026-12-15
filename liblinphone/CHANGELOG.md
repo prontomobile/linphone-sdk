@@ -17,6 +17,11 @@ This changelog file was started on October 2019. Previous changes were more or l
 - Support of permanent activities in the presence. This enables the ability for the presence server to store
   activities permanently, even if the PUBLISH expires.
 - Allow multiple cores to work with a common chatroom database.
+- `[sip] answer_single_preferred_codec` (default 0): answer an audio offer with only the first enabled codec,
+  in local order, that the offer contains, plus the telephone-event at its clock rate. When the offer contains
+  none of the enabled codecs the answer is built as before. Read on every negotiation.
+- `[sip] offer_single_telephone_event_rate` (default 0): when offering, generate a single telephone-event at
+  this clock rate instead of one per clock rate, if an enabled codec uses that rate. Read on every negotiation.
 
 ### Changes
 - Optimize contact importation by performing the vcards parsing asynchronously in a background thread, and by optimizing the parser and the database storage.

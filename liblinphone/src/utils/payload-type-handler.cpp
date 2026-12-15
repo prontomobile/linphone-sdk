@@ -18,11 +18,13 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <cmath>
 
 #include "private.h"
 
 #include "logger/logger.h"
+#include "sal/sal.h"
 
 #include "payload-type-handler.h"
 
@@ -188,7 +190,11 @@ PayloadTypeHandler::createTelephoneEventPayloadTypes(const std::list<OrtpPayload
 	std::list<OrtpPayloadType *> result;
 	int prefered_telephone_event_number =
 	    linphone_config_get_int(linphone_core_get_config(getCore()->getCCore()), "misc", "telephone_event_pt", 101);
+	const bool singleRate = (mTelephoneEventClockRate > 0) &&
+	                        std::any_of(codecs.cbegin(), codecs.cend(),
+	                                    [this](const auto &pt) { return pt->clock_rate == mTelephoneEventClockRate; });
 	for (const auto &pt : codecs) {
+		if (singleRate && pt->clock_rate != mTelephoneEventClockRate) continue;
 		if (hasTelephoneEventPayloadType(result, pt->clock_rate)) continue;
 
 		OrtpPayloadType *tev = payload_type_clone(&payload_type_telephone_event);
@@ -353,6 +359,7 @@ std::list<OrtpPayloadType *> PayloadTypeHandler::makeCodecsList(SalStreamType ty
 	}
 
 	if (type == SalAudio) {
+		if (mAnswerRemoteOffer) keepFirstOfferedCodec(result);
 		auto specials = createSpecialPayloadTypes(result);
 		result.insert(result.cend(), specials.cbegin(), specials.cend());
 	}
@@ -371,6 +378,33 @@ void PayloadTypeHandler::clearPayloadList(std::list<OrtpPayloadType *> &payloads
 		payload_type_destroy(pt);
 	}
 	payloads.clear();
+}
+
+void PayloadTypeHandler::restrictAnswerToFirstOfferedCodec(const std::list<OrtpPayloadType *> *remoteOffer) {
+	mAnswerRemoteOffer = remoteOffer;
+}
+
+void PayloadTypeHandler::restrictTelephoneEventToClockRate(int clockRate) {
+	mTelephoneEventClockRate = clockRate;
+}
+
+void PayloadTypeHandler::keepFirstOfferedCodec(std::list<OrtpPayloadType *> &codecs) {
+	auto &engine = getCore()->getCCore()->sal->getOfferAnswerEngine();
+	auto chosen = std::find_if(codecs.cbegin(), codecs.cend(),
+	                           [&](const auto &pt) { return engine.isPayloadOffered(pt, *mAnswerRemoteOffer); });
+	if (chosen == codecs.cend()) {
+		lInfo() << "answer_single_preferred_codec: no enabled codec is in the offer, answering with every match";
+		return;
+	}
+	lInfo() << "answer_single_preferred_codec: answering with " << (*chosen)->mime_type << "/" << (*chosen)->clock_rate;
+	for (auto it = codecs.begin(); it != codecs.end();) {
+		if (it == chosen) {
+			++it;
+		} else {
+			payload_type_destroy(*it);
+			it = codecs.erase(it);
+		}
+	}
 }
 
 LINPHONE_END_NAMESPACE

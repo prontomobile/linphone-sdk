@@ -50,6 +50,13 @@ public:
 	}
 	void setOneMatchingCodecPolicy(bool value);
 	void setAnswerWithOwnNumberingPolicy(bool value);
+
+	/**
+	 * Returns true if a payload of the remote offer, other than telephone-event, matches the local payload.
+	 * Uses the same codec-specific matchers as the answer (for instance AMR-WB octet-align must agree).
+	 **/
+	bool isPayloadOffered(const OrtpPayloadType *local, const std::list<OrtpPayloadType *> &remoteOffer);
+
 	/**
 	 * Returns a media description to run the streams with, based on a local offer
 	 * and the returned response (remote).

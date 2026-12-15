@@ -154,6 +154,20 @@ void OfferAnswerEngine::setAnswerWithOwnNumberingPolicy(bool value) {
 	mAnswerWithOwnNumbering = value;
 }
 
+bool OfferAnswerEngine::isPayloadOffered(const OrtpPayloadType *local,
+                                         const std::list<OrtpPayloadType *> &remoteOffer) {
+	const std::list<OrtpPayloadType *> localList{const_cast<OrtpPayloadType *>(local)};
+	for (const auto &remote : remoteOffer) {
+		if (remote->mime_type && strcasecmp(remote->mime_type, "telephone-event") == 0) continue;
+		PayloadType *matched = findPayloadTypeBestMatch(localList, remote, remoteOffer, false);
+		if (matched) {
+			payload_type_destroy(matched);
+			return true;
+		}
+	}
+	return false;
+}
+
 void OfferAnswerEngine::verifyBundles(const std::shared_ptr<SalMediaDescription> &local,
                                       const std::shared_ptr<SalMediaDescription> &remote,
                                       std::shared_ptr<SalMediaDescription> &result) {
