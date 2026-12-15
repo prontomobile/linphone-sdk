@@ -1347,63 +1347,160 @@ static const char *g711_offer = "m=audio 7078 RTP/AVP 0 8 101\r\n"
                                 "a=rtpmap:101 telephone-event/8000\r\n"
                                 "a=fmtp:101 0-15\r\n";
 
-static void answer_single_preferred_codec_off_keeps_every_match(void) {
-	{
-		const std::string payloads =
-		    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, false, "single-codec-off", g711_offer);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,PCMA/8000:8,telephone-event/8000:101");
+static bool_t audio_codec_available(const char *mime, int rate) {
+	LinphoneCoreManager *probe = new_local_udp_core();
+	const bool_t available = has_audio_codec(probe->lc, mime, rate);
+	linphone_core_manager_destroy(probe);
+	if (!available) {
+		ms_warning("%s/%d is not built, test skipped", mime, rate);
+		BC_PASS("Codec not built, test skipped");
 	}
+	return available;
+}
+
+static void answer_single_preferred_codec_off_keeps_every_match(void) {
+	const std::string payloads =
+	    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, false, "single-codec-off", g711_offer);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,PCMA/8000:8,telephone-event/8000:101");
 }
 
 static void answer_single_preferred_codec_uses_local_order(void) {
-	{
-		const std::string payloads =
-		    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, true, "single-codec-order", g711_offer);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMA/8000:8,telephone-event/8000:101");
-	}
+	const std::string payloads =
+	    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, true, "single-codec-order", g711_offer);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMA/8000:8,telephone-event/8000:101");
 }
 
 static void answer_single_preferred_codec_falls_back_to_next_preference(void) {
 	const char *pcmuOnly = "m=audio 7078 RTP/AVP 0 101\r\n"
 	                       "a=rtpmap:0 PCMU/8000\r\n"
 	                       "a=rtpmap:101 telephone-event/8000\r\n";
-	{
-		const std::string payloads =
-		    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, true, "single-codec-fallback", pcmuOnly);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,telephone-event/8000:101");
-	}
+	const std::string payloads =
+	    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, true, "single-codec-fallback", pcmuOnly);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,telephone-event/8000:101");
 }
 
 static void answer_single_preferred_codec_keeps_matching_telephone_event(void) {
-	LinphoneCoreManager *probe = new_local_udp_core();
-	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
-	linphone_core_manager_destroy(probe);
-	if (!opus) {
-		ms_warning("opus is not built, skipping");
-		return;
-	}
+	if (!audio_codec_available("opus", 48000)) return;
 	/* Two clock rates and a telephone-event at each, like an AMR-WB carrier offer (16k and 8k). */
 	const char *twoRates = "m=audio 7078 RTP/AVP 96 0 101 102\r\n"
 	                       "a=rtpmap:96 opus/48000/2\r\n"
 	                       "a=rtpmap:0 PCMU/8000\r\n"
 	                       "a=rtpmap:101 telephone-event/8000\r\n"
 	                       "a=rtpmap:102 telephone-event/48000\r\n";
-	{
-		const std::string payloads =
-		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true, "single-codec-wideband", twoRates);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/48000:102");
+	std::string payloads =
+	    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true, "single-codec-wideband", twoRates);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/48000:102");
+
+	payloads = answer_payloads_for_offer({{"PCMU", 8000}, {"opus", 48000}}, true, "single-codec-narrowband", twoRates);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,telephone-event/8000:101");
+
+	payloads =
+	    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, false, "single-codec-off-two-rates", twoRates);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(),
+	                       "opus/48000:96,PCMU/8000:0,telephone-event/8000:101,telephone-event/48000:102");
+}
+
+/*
+ * AMR-WB offered with telephone-event/8000 only, as sent by offer_single_telephone_event_rate=8000. The codec kept
+ * runs at 16 kHz, but the answer must still carry the offered telephone-event/8000, as it does with the key off,
+ * because an 8 kHz codec is enabled. The offer's payload numbers are kept.
+ */
+static void answer_single_preferred_codec_keeps_offered_telephone_event_rate(void) {
+	if (!audio_codec_available("AMR-WB", 16000)) return;
+	const std::vector<std::pair<const char *, int>> order = {{"AMR-WB", 16000}, {"PCMU", 8000}};
+	const char *telephoneEvent8kOnly = "m=audio 7078 RTP/AVP 96 100\r\n"
+	                                   "a=rtpmap:96 AMR-WB/16000\r\n"
+	                                   "a=fmtp:96 octet-align=1\r\n"
+	                                   "a=rtpmap:100 telephone-event/8000\r\n"
+	                                   "a=fmtp:100 0-15\r\n";
+	std::string payloads = answer_payloads_for_offer(order, true, "single-codec-amrwb-te8k", telephoneEvent8kOnly);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "AMR-WB/16000:96,telephone-event/8000:100");
+
+	payloads = answer_payloads_for_offer(order, false, "single-codec-off-amrwb-te8k", telephoneEvent8kOnly);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "AMR-WB/16000:96,telephone-event/8000:100");
+
+	/* When the codec's own rate is offered too, it is preferred. */
+	const char *bothRates = "m=audio 7078 RTP/AVP 96 0 100 101\r\n"
+	                        "a=rtpmap:96 AMR-WB/16000\r\n"
+	                        "a=fmtp:96 octet-align=1\r\n"
+	                        "a=rtpmap:0 PCMU/8000\r\n"
+	                        "a=rtpmap:100 telephone-event/8000\r\n"
+	                        "a=rtpmap:101 telephone-event/16000\r\n";
+	payloads = answer_payloads_for_offer(order, true, "single-codec-amrwb-te-both", bothRates);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "AMR-WB/16000:96,telephone-event/16000:101");
+}
+
+/* No offered telephone-event matches an enabled clock rate: the answer carries the codec alone, as before. */
+static void answer_single_preferred_codec_without_matching_telephone_event_rate(void) {
+	if (!audio_codec_available("AMR-WB", 16000)) return;
+	const char *telephoneEvent48kOnly = "m=audio 7078 RTP/AVP 96 100\r\n"
+	                                    "a=rtpmap:96 AMR-WB/16000\r\n"
+	                                    "a=fmtp:96 octet-align=1\r\n"
+	                                    "a=rtpmap:100 telephone-event/48000\r\n";
+	const std::string payloads = answer_payloads_for_offer({{"AMR-WB", 16000}, {"PCMU", 8000}}, true,
+	                                                       "single-codec-amrwb-te48k", telephoneEvent48kOnly);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "AMR-WB/16000:96");
+}
+
+/* Calls callee directly over UDP, without SIP server, and waits for the streams of both sides. */
+static LinphoneCall *call_directly(LinphoneCoreManager *caller, LinphoneCoreManager *callee) {
+	LinphoneTransports *tp = linphone_core_get_transports_used(callee->lc);
+	char *uri = bctbx_strdup_printf("sip:callee@127.0.0.1:%d", linphone_transports_get_udp_port(tp));
+	linphone_transports_unref(tp);
+	LinphoneCall *callerCall = linphone_core_invite(caller->lc, uri);
+	bctbx_free(uri);
+	if (!BC_ASSERT_PTR_NOT_NULL(callerCall)) return NULL;
+	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneCallIncomingReceived, 1))) {
+		return NULL;
 	}
-	{
-		const std::string payloads =
-		    answer_payloads_for_offer({{"PCMU", 8000}, {"opus", 48000}}, true, "single-codec-narrowband", twoRates);
+	LinphoneCall *calleeCall = linphone_core_get_current_call(callee->lc);
+	if (!BC_ASSERT_PTR_NOT_NULL(calleeCall)) return NULL;
+	linphone_call_accept(calleeCall);
+	BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, 1));
+	BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneCallStreamsRunning, 1));
+	return callerCall;
+}
+
+/* Sends a re-INVITE from the caller and waits for both sides to run the renegotiated streams. */
+static void reinvite(LinphoneCoreManager *caller, LinphoneCall *callerCall, LinphoneCoreManager *callee) {
+	const int callerStreams = caller->stat.number_of_LinphoneCallStreamsRunning;
+	const int calleeStreams = callee->stat.number_of_LinphoneCallStreamsRunning;
+	LinphoneCallParams *params = linphone_core_create_call_params(caller->lc, callerCall);
+	linphone_call_update(callerCall, params);
+	linphone_call_params_unref(params);
+	BC_ASSERT_TRUE(
+	    wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, callerStreams + 1));
+	BC_ASSERT_TRUE(
+	    wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneCallStreamsRunning, calleeStreams + 1));
+}
+
+static void answer_single_preferred_codec_keeps_current_codec_on_reinvite(void) {
+	LinphoneCoreManager *caller = new_local_udp_core();
+	LinphoneCoreManager *callee = new_local_udp_core();
+	linphone_config_set_int(linphone_core_get_config(callee->lc), "sip", "answer_single_preferred_codec", 1);
+	set_audio_codec_order(caller->lc, {{"PCMU", 8000}, {"PCMA", 8000}});
+	set_audio_codec_order(callee->lc, {{"PCMA", 8000}, {"PCMU", 8000}});
+	LinphoneCall *callerCall = call_directly(caller, callee);
+	LinphoneCall *calleeCall = linphone_core_get_current_call(callee->lc);
+	if (callerCall && BC_ASSERT_PTR_NOT_NULL(calleeCall)) {
+		std::string payloads = audio_payloads(_linphone_call_get_result_desc(calleeCall));
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMA/8000:8,telephone-event/8000:101");
+
+		/* The local preference changes during the call: the re-INVITE answer keeps the codec in use. */
+		set_audio_codec_order(callee->lc, {{"PCMU", 8000}, {"PCMA", 8000}});
+		reinvite(caller, callerCall, callee);
+		payloads = audio_payloads(_linphone_call_get_result_desc(calleeCall));
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMA/8000:8,telephone-event/8000:101");
+
+		/* Once the codec in use is no longer offered, the local preference applies. */
+		set_audio_codec_order(caller->lc, {{"PCMU", 8000}});
+		reinvite(caller, callerCall, callee);
+		payloads = audio_payloads(_linphone_call_get_result_desc(calleeCall));
 		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,telephone-event/8000:101");
+		end_call(caller, callee);
 	}
-	{
-		const std::string payloads =
-		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, false, "single-codec-off-two-rates", twoRates);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(),
-		                       "opus/48000:96,PCMU/8000:0,telephone-event/8000:101,telephone-event/48000:102");
-	}
+	linphone_core_manager_destroy(caller);
+	linphone_core_manager_destroy(callee);
 }
 
 /* Telephone-events of the local offer for an outgoing call from a core offering opus (48k) and PCMU (8k). */
@@ -1424,29 +1521,50 @@ static std::string offered_telephone_events(int singleRate) {
 }
 
 static void offer_single_telephone_event_rate(void) {
-	LinphoneCoreManager *probe = new_local_udp_core();
-	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
-	linphone_core_manager_destroy(probe);
-	if (!opus) {
-		ms_warning("opus is not built, skipping");
-		return;
-	}
+	if (!audio_codec_available("opus", 48000)) return;
 	const std::string defaults = offered_telephone_events(0);
 	BC_ASSERT_EQUAL((int)std::count(defaults.cbegin(), defaults.cend(), ','), 1, int, "%d");
 	BC_ASSERT_TRUE(defaults.find("telephone-event/48000:101") != std::string::npos);
 	BC_ASSERT_TRUE(defaults.find("telephone-event/8000:") != std::string::npos);
 
 	/* The single telephone-event takes the preferred number (101) instead of a dynamic one. */
-	{
-		const std::string payloads = offered_telephone_events(8000);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "telephone-event/8000:101");
-	}
+	std::string payloads = offered_telephone_events(8000);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), "telephone-event/8000:101");
 
 	/* No enabled codec at 16 kHz: telephone-events are generated as usual. */
-	{
-		const std::string payloads = offered_telephone_events(16000);
-		BC_ASSERT_STRING_EQUAL(payloads.c_str(), defaults.c_str());
+	payloads = offered_telephone_events(16000);
+	BC_ASSERT_STRING_EQUAL(payloads.c_str(), defaults.c_str());
+}
+
+/* Our re-offers (re-INVITE, hold) carry the single telephone-event too, and the remote keeps answering it. */
+static void offer_single_telephone_event_rate_on_reoffer(void) {
+	if (!audio_codec_available("opus", 48000)) return;
+	LinphoneCoreManager *caller = new_local_udp_core();
+	LinphoneCoreManager *callee = new_local_udp_core();
+	linphone_config_set_int(linphone_core_get_config(caller->lc), "sip", "offer_single_telephone_event_rate", 8000);
+	set_audio_codec_order(caller->lc, {{"opus", 48000}, {"PCMU", 8000}});
+	set_audio_codec_order(callee->lc, {{"opus", 48000}, {"PCMU", 8000}});
+	LinphoneCall *callerCall = call_directly(caller, callee);
+	LinphoneCall *calleeCall = linphone_core_get_current_call(callee->lc);
+	if (callerCall && BC_ASSERT_PTR_NOT_NULL(calleeCall)) {
+		std::string offered = audio_payloads(_linphone_call_get_local_desc(callerCall), true);
+		BC_ASSERT_STRING_EQUAL(offered.c_str(), "telephone-event/8000:101");
+
+		reinvite(caller, callerCall, callee);
+		offered = audio_payloads(_linphone_call_get_local_desc(callerCall), true);
+		BC_ASSERT_STRING_EQUAL(offered.c_str(), "telephone-event/8000:101");
+		const std::string answered = audio_payloads(_linphone_call_get_result_desc(calleeCall), true);
+		BC_ASSERT_STRING_EQUAL(answered.c_str(), "telephone-event/8000:101");
+
+		linphone_call_pause(callerCall);
+		BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallPaused, 1));
+		BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneCallPausedByRemote, 1));
+		offered = audio_payloads(_linphone_call_get_local_desc(callerCall), true);
+		BC_ASSERT_STRING_EQUAL(offered.c_str(), "telephone-event/8000:101");
+		end_call(caller, callee);
 	}
+	linphone_core_manager_destroy(caller);
+	linphone_core_manager_destroy(callee);
 }
 
 static void filter_recv_fmtp() {
@@ -1548,7 +1666,14 @@ static test_t offeranswer_tests[] = {
                 answer_single_preferred_codec_falls_back_to_next_preference),
     TEST_NO_TAG("Answer single preferred codec keeps matching telephone-event",
                 answer_single_preferred_codec_keeps_matching_telephone_event),
+    TEST_NO_TAG("Answer single preferred codec keeps offered telephone-event rate",
+                answer_single_preferred_codec_keeps_offered_telephone_event_rate),
+    TEST_NO_TAG("Answer single preferred codec without matching telephone-event rate",
+                answer_single_preferred_codec_without_matching_telephone_event_rate),
+    TEST_NO_TAG("Answer single preferred codec keeps current codec on re-INVITE",
+                answer_single_preferred_codec_keeps_current_codec_on_reinvite),
     TEST_NO_TAG("Offer single telephone-event rate", offer_single_telephone_event_rate),
+    TEST_NO_TAG("Offer single telephone-event rate on re-offer", offer_single_telephone_event_rate_on_reoffer),
 };
 
 test_suite_t offeranswer_test_suite = {"Offer-answer",

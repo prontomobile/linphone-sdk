@@ -2788,20 +2788,30 @@ void MediaSessionPrivate::makeLocalMediaDescription(bool localIsOfferer,
 		const auto remoteAudioStreamIdx = remoteMd ? remoteMd->findFirstStreamIdxOfType(SalAudio, 0) : -1;
 		// Both read on every negotiation so they can be changed without restarting the Core. Default off.
 		LinphoneConfig *config = linphone_core_get_config(core);
+		CodecsListOptions audioCodecsOptions;
 		if (localIsOfferer) {
-			pth.restrictTelephoneEventToClockRate(
-			    linphone_config_get_int(config, "sip", "offer_single_telephone_event_rate", 0));
+			audioCodecsOptions.telephoneEventClockRate =
+			    linphone_config_get_int(config, "sip", "offer_single_telephone_event_rate", 0);
 		} else if (remoteAudioStreamIdx >= 0 &&
 		           linphone_config_get_int(config, "sip", "answer_single_preferred_codec", 0)) {
 			const auto remoteAudioStream = remoteMd->getStreamAtIdx(static_cast<unsigned int>(remoteAudioStreamIdx));
 			if (remoteAudioStream.has_value()) {
-				pth.restrictAnswerToFirstOfferedCodec(&(*remoteAudioStream)->getPayloads());
+				audioCodecsOptions.answerRemoteOffer = &(*remoteAudioStream)->getPayloads();
+			}
+			const auto currentAudioStream = resultDesc ? resultDesc->findBestStream(SalAudio)
+			                                           : SalMediaDescription::optional_sal_stream_description{};
+			if (currentAudioStream.has_value()) {
+				for (const auto &pt : (*currentAudioStream)->getPayloads()) {
+					if (strcasecmp(pt->mime_type, "telephone-event") == 0 || strcasecmp(pt->mime_type, "CN") == 0) {
+						continue;
+					}
+					audioCodecsOptions.answerCurrentCodec = pt;
+					break;
+				}
 			}
 		}
 		auto audioCodecs = pth.makeCodecsList(SalAudio, getParams()->getAudioBandwidthLimit(), -1,
-		                                      alreadyAssignedAudioPayloads, rtpBundleEnabled);
-		pth.restrictAnswerToFirstOfferedCodec(nullptr);
-		pth.restrictTelephoneEventToClockRate(0);
+		                                      alreadyAssignedAudioPayloads, rtpBundleEnabled, audioCodecsOptions);
 		const auto proto = getMdProto(SalAudio, remoteAudioStreamIdx, remoteMd, offerNegotiatedMediaProtocolOnly,
 		                              addCapabilityNegotiationAttributes, encList);
 		SalStreamDir audioDir = getParams()->getPrivate()->getSalAudioDirection();

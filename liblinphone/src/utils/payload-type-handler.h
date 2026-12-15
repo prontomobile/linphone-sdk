@@ -46,6 +46,24 @@ struct VbrCodecBitrate {
 
 class Core;
 
+/* Audio-only restrictions applied by makeCodecsList(). The defaults leave the list unchanged. */
+struct CodecsListOptions {
+	/*
+	 * When set, keeps only the first enabled codec, in local order, that this offer contains, plus a single
+	 * telephone-event the offer also contains: at the codec's clock rate if offered, otherwise at the first other
+	 * enabled clock rate offered. When the offer contains none of the enabled codecs the list is left unchanged.
+	 * Must outlive the makeCodecsList() call.
+	 */
+	const std::list<OrtpPayloadType *> *answerRemoteOffer = nullptr;
+	/* With answerRemoteOffer, the codec currently in use: kept instead of the local pick while still offered. */
+	const OrtpPayloadType *answerCurrentCodec = nullptr;
+	/*
+	 * When an enabled codec uses this clock rate, only one telephone-event, at this rate, is generated instead of
+	 * one per clock rate. 0 disables it.
+	 */
+	int telephoneEventClockRate = 0;
+};
+
 class PayloadTypeHandler : public CoreAccessor {
 public:
 	explicit PayloadTypeHandler(const std::shared_ptr<Core> &core) : CoreAccessor(core) {
@@ -55,7 +73,8 @@ public:
 	                                                            int bandwidthLimit,
 	                                                            int maxCodecs,
 	                                                            const std::list<OrtpPayloadType *> &previousList,
-	                                                            bool bundle_enabled);
+	                                                            bool bundle_enabled,
+	                                                            const CodecsListOptions &options = {});
 
 	static bool bandwidthIsGreater(int bandwidth1, int bandwidth2);
 	static int getAudioPayloadTypeBandwidth(const OrtpPayloadType *pt, int maxBandwidth);
@@ -68,21 +87,6 @@ public:
 	isPayloadTypeNumberAvailable(const std::list<OrtpPayloadType *> &codecs, int number, const OrtpPayloadType *ignore);
 	static void clearPayloadList(std::list<OrtpPayloadType *> &payloads);
 
-	/**
-	 * Applies to audio lists built by makeCodecsList() afterwards. The list must outlive those calls.
-	 * Keeps only the first enabled codec, in local order, that remoteOffer contains, so the answer carries that
-	 * codec and the telephone-event at its clock rate. When remoteOffer contains none of them the list is left
-	 * unchanged. nullptr (the default) disables it.
-	 */
-	void restrictAnswerToFirstOfferedCodec(const std::list<OrtpPayloadType *> *remoteOffer);
-
-	/**
-	 * Applies to audio lists built by makeCodecsList() afterwards. When an enabled codec uses clockRate, only
-	 * one telephone-event, at clockRate, is generated. Otherwise telephone-events are generated as usual, one
-	 * per clock rate. 0 (the default) disables it.
-	 */
-	void restrictTelephoneEventToClockRate(int clockRate);
-
 private:
 	static int findPayloadTypeNumber(const std::list<OrtpPayloadType *> &assigned, const OrtpPayloadType *pt);
 	static bool hasTelephoneEventPayloadType(const std::list<OrtpPayloadType *> &tev, int rate);
@@ -94,14 +98,15 @@ private:
 	void chooseDynamicPayloadNumber(const std::list<OrtpPayloadType *> &codecs, OrtpPayloadType *pt);
 	void assignPayloadTypeNumbers(const std::list<OrtpPayloadType *> &codecs,
 	                              const std::list<OrtpPayloadType *> &previousList);
-	std::list<OrtpPayloadType *> createSpecialPayloadTypes(const std::list<OrtpPayloadType *> &codecs);
-	std::list<OrtpPayloadType *> createTelephoneEventPayloadTypes(const std::list<OrtpPayloadType *> &codecs);
+	std::list<OrtpPayloadType *> createSpecialPayloadTypes(const std::list<OrtpPayloadType *> &codecs,
+	                                                       const std::list<int> &telephoneEventRates);
+	std::list<OrtpPayloadType *> createTelephoneEventPayloadTypes(const std::list<OrtpPayloadType *> &codecs,
+	                                                              const std::list<int> &rates);
 	OrtpPayloadType *createFecPayloadType();
 	bool isPayloadTypeUsable(const OrtpPayloadType *pt);
-	void keepFirstOfferedCodec(std::list<OrtpPayloadType *> &codecs);
-
-	const std::list<OrtpPayloadType *> *mAnswerRemoteOffer = nullptr;
-	int mTelephoneEventClockRate = 0;
+	void keepFirstOfferedCodec(std::list<OrtpPayloadType *> &codecs,
+	                           const CodecsListOptions &options,
+	                           std::list<int> &telephoneEventRates);
 
 	static const int udpHeaderSize;
 	static const int rtpHeaderSize;

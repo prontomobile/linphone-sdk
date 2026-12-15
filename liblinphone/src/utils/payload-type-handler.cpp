@@ -43,6 +43,10 @@ const int PayloadTypeHandler::ipv4HeaderSize = 20;
 const VbrCodecBitrate PayloadTypeHandler::defaultVbrCodecBitrates[] = {
     {64, 44100, 60}, {64, 16000, 45}, {32, 16000, 32}, {32, 8000, 32}, {0, 8000, 24}, {0, 0, 0}};
 
+static bool containsRate(const std::list<int> &rates, int rate) {
+	return std::find(rates.cbegin(), rates.cend(), rate) != rates.cend();
+}
+
 // =============================================================================
 
 int PayloadTypeHandler::findPayloadTypeNumber(const std::list<OrtpPayloadType *> &assigned, const OrtpPayloadType *pt) {
@@ -171,11 +175,12 @@ void PayloadTypeHandler::chooseDynamicPayloadNumber(const std::list<OrtpPayloadT
 	}
 }
 
-std::list<OrtpPayloadType *> PayloadTypeHandler::createSpecialPayloadTypes(const std::list<OrtpPayloadType *> &codecs) {
+std::list<OrtpPayloadType *> PayloadTypeHandler::createSpecialPayloadTypes(const std::list<OrtpPayloadType *> &codecs,
+                                                                           const std::list<int> &telephoneEventRates) {
 	std::list<OrtpPayloadType *> result;
 
 	if (linphone_core_get_use_rfc2833_for_dtmf(getCore()->getCCore())) {
-		result = createTelephoneEventPayloadTypes(codecs);
+		result = createTelephoneEventPayloadTypes(codecs, telephoneEventRates);
 	}
 	if (linphone_core_generic_comfort_noise_enabled(getCore()->getCCore())) {
 		OrtpPayloadType *cn = payload_type_clone(&payload_type_cn);
@@ -186,19 +191,16 @@ std::list<OrtpPayloadType *> PayloadTypeHandler::createSpecialPayloadTypes(const
 }
 
 std::list<OrtpPayloadType *>
-PayloadTypeHandler::createTelephoneEventPayloadTypes(const std::list<OrtpPayloadType *> &codecs) {
+PayloadTypeHandler::createTelephoneEventPayloadTypes(const std::list<OrtpPayloadType *> &codecs,
+                                                     const std::list<int> &rates) {
 	std::list<OrtpPayloadType *> result;
 	int prefered_telephone_event_number =
 	    linphone_config_get_int(linphone_core_get_config(getCore()->getCCore()), "misc", "telephone_event_pt", 101);
-	const bool singleRate = (mTelephoneEventClockRate > 0) &&
-	                        std::any_of(codecs.cbegin(), codecs.cend(),
-	                                    [this](const auto &pt) { return pt->clock_rate == mTelephoneEventClockRate; });
-	for (const auto &pt : codecs) {
-		if (singleRate && pt->clock_rate != mTelephoneEventClockRate) continue;
-		if (hasTelephoneEventPayloadType(result, pt->clock_rate)) continue;
+	for (const auto rate : rates) {
+		if (hasTelephoneEventPayloadType(result, rate)) continue;
 
 		OrtpPayloadType *tev = payload_type_clone(&payload_type_telephone_event);
-		tev->clock_rate = pt->clock_rate;
+		tev->clock_rate = rate;
 		// Let it choose the number dynamically as for normal codecs.
 
 		// But for first telephone-event, prefer the number that was configured in the core.
@@ -320,7 +322,8 @@ std::list<OrtpPayloadType *> PayloadTypeHandler::makeCodecsList(SalStreamType ty
                                                                 int bandwidthLimit,
                                                                 int maxCodecs,
                                                                 const std::list<OrtpPayloadType *> &previousList,
-                                                                bool bundle_enabled) {
+                                                                bool bundle_enabled,
+                                                                const CodecsListOptions &options) {
 	const bctbx_list_t *allCodecs = nullptr;
 	switch (type) {
 		default:
@@ -359,8 +362,15 @@ std::list<OrtpPayloadType *> PayloadTypeHandler::makeCodecsList(SalStreamType ty
 	}
 
 	if (type == SalAudio) {
-		if (mAnswerRemoteOffer) keepFirstOfferedCodec(result);
-		auto specials = createSpecialPayloadTypes(result);
+		std::list<int> telephoneEventRates;
+		for (const auto &pt : result) {
+			if (!containsRate(telephoneEventRates, pt->clock_rate)) telephoneEventRates.push_back(pt->clock_rate);
+		}
+		if (options.telephoneEventClockRate > 0 && containsRate(telephoneEventRates, options.telephoneEventClockRate)) {
+			telephoneEventRates = {options.telephoneEventClockRate};
+		}
+		if (options.answerRemoteOffer) keepFirstOfferedCodec(result, options, telephoneEventRates);
+		auto specials = createSpecialPayloadTypes(result, telephoneEventRates);
 		result.insert(result.cend(), specials.cbegin(), specials.cend());
 	}
 
@@ -380,23 +390,47 @@ void PayloadTypeHandler::clearPayloadList(std::list<OrtpPayloadType *> &payloads
 	payloads.clear();
 }
 
-void PayloadTypeHandler::restrictAnswerToFirstOfferedCodec(const std::list<OrtpPayloadType *> *remoteOffer) {
-	mAnswerRemoteOffer = remoteOffer;
-}
-
-void PayloadTypeHandler::restrictTelephoneEventToClockRate(int clockRate) {
-	mTelephoneEventClockRate = clockRate;
-}
-
-void PayloadTypeHandler::keepFirstOfferedCodec(std::list<OrtpPayloadType *> &codecs) {
+/*
+ * telephoneEventRates holds, in local order, the clock rates of every enabled codec before the list is trimmed, so
+ * that DTMF can still be negotiated when the offer only carries telephone-event at another rate than the chosen
+ * codec (for instance AMR-WB/16000 offered with telephone-event/8000 only).
+ */
+void PayloadTypeHandler::keepFirstOfferedCodec(std::list<OrtpPayloadType *> &codecs,
+                                               const CodecsListOptions &options,
+                                               std::list<int> &telephoneEventRates) {
+	const auto &offer = *options.answerRemoteOffer;
 	auto &engine = getCore()->getCCore()->sal->getOfferAnswerEngine();
-	auto chosen = std::find_if(codecs.cbegin(), codecs.cend(),
-	                           [&](const auto &pt) { return engine.isPayloadOffered(pt, *mAnswerRemoteOffer); });
+	const auto isOffered = [&](const OrtpPayloadType *pt) { return engine.isPayloadOffered(pt, offer); };
+	auto chosen = codecs.cend();
+	if (const auto *current = options.answerCurrentCodec) {
+		chosen = std::find_if(codecs.cbegin(), codecs.cend(), [&](const auto &pt) {
+			return strcasecmp(pt->mime_type, current->mime_type) == 0 && pt->clock_rate == current->clock_rate &&
+			       isOffered(pt);
+		});
+	}
+	if (chosen == codecs.cend()) chosen = std::find_if(codecs.cbegin(), codecs.cend(), isOffered);
 	if (chosen == codecs.cend()) {
 		lInfo() << "answer_single_preferred_codec: no enabled codec is in the offer, answering with every match";
 		return;
 	}
-	lInfo() << "answer_single_preferred_codec: answering with " << (*chosen)->mime_type << "/" << (*chosen)->clock_rate;
+	const int chosenRate = (*chosen)->clock_rate;
+	lInfo() << "answer_single_preferred_codec: answering with " << (*chosen)->mime_type << "/" << chosenRate;
+
+	std::list<int> offeredTelephoneEventRates;
+	for (const auto &pt : offer) {
+		if (pt->mime_type && strcasecmp(pt->mime_type, "telephone-event") == 0) {
+			offeredTelephoneEventRates.push_back(pt->clock_rate);
+		}
+	}
+	int telephoneEventRate = chosenRate;
+	if (!containsRate(offeredTelephoneEventRates, chosenRate)) {
+		const auto offeredRate =
+		    std::find_if(telephoneEventRates.cbegin(), telephoneEventRates.cend(),
+		                 [&](const int rate) { return containsRate(offeredTelephoneEventRates, rate); });
+		if (offeredRate != telephoneEventRates.cend()) telephoneEventRate = *offeredRate;
+	}
+	telephoneEventRates = {telephoneEventRate};
+
 	for (auto it = codecs.begin(); it != codecs.end();) {
 		if (it == chosen) {
 			++it;
