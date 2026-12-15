@@ -18,6 +18,10 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -1226,6 +1230,225 @@ end:
 
 #endif
 
+/* A core with no account, listening on a random UDP port, so these tests need no SIP server. */
+static LinphoneCoreManager *new_local_udp_core(void) {
+	LinphoneCoreManager *lcm = linphone_core_manager_new("empty_rc");
+	LinphoneTransports *tp = linphone_factory_create_transports(linphone_factory_get());
+	linphone_transports_set_udp_port(tp, LC_SIP_TRANSPORT_RANDOM);
+	linphone_core_set_transports(lcm->lc, tp);
+	linphone_transports_unref(tp);
+	return lcm;
+}
+
+static void set_audio_codec_order(LinphoneCore *lc, const std::vector<std::pair<const char *, int>> &order) {
+	bctbx_list_t *ordered = NULL;
+	for (const auto &codec : order) {
+		LinphonePayloadType *pt = linphone_core_get_payload_type(lc, codec.first, codec.second, -1);
+		if (BC_ASSERT_PTR_NOT_NULL(pt)) {
+			linphone_payload_type_enable(pt, TRUE);
+			ordered = bctbx_list_append(ordered, pt);
+		}
+	}
+	bctbx_list_t *all = linphone_core_get_audio_payload_types(lc);
+	for (bctbx_list_t *elem = all; elem != NULL; elem = elem->next) {
+		LinphonePayloadType *pt = (LinphonePayloadType *)elem->data;
+		bool listed = false;
+		for (const bctbx_list_t *it = ordered; it != NULL; it = it->next) {
+			if (linphone_payload_type_weak_equals(pt, (LinphonePayloadType *)it->data)) listed = true;
+		}
+		if (listed) continue;
+		linphone_payload_type_enable(pt, FALSE);
+		ordered = bctbx_list_append(ordered, linphone_payload_type_ref(pt));
+	}
+	linphone_core_set_audio_payload_types(lc, ordered);
+	bctbx_list_free_with_data(all, (bctbx_list_free_func)linphone_payload_type_unref);
+	bctbx_list_free_with_data(ordered, (bctbx_list_free_func)linphone_payload_type_unref);
+}
+
+static bool_t has_audio_codec(LinphoneCore *lc, const char *mime, int rate) {
+	LinphonePayloadType *pt = linphone_core_get_payload_type(lc, mime, rate, -1);
+	if (!pt) return FALSE;
+	linphone_payload_type_unref(pt);
+	return TRUE;
+}
+
+/* "mime/rate:number" for each audio payload, in SDP order. */
+static std::string audio_payloads(const SalMediaDescription *md, bool telephoneEventsOnly = false) {
+	std::string out;
+	if (!md) return out;
+	const auto stream = md->findBestStream(SalAudio);
+	if (!stream.has_value()) return out;
+	for (const auto &pt : (*stream)->getPayloads()) {
+		if (telephoneEventsOnly && strcasecmp(pt->mime_type, "telephone-event") != 0) continue;
+		if (!out.empty()) out += ",";
+		out += std::string(pt->mime_type) + "/" + std::to_string(pt->clock_rate) + ":" +
+		       std::to_string(payload_type_get_number(pt));
+	}
+	return out;
+}
+
+/*
+ * Delivers an INVITE carrying audioMedia (an m=audio section) to a core with the given codec order, accepts it and
+ * returns the negotiated audio payloads.
+ */
+static std::string answer_payloads_for_offer(const std::vector<std::pair<const char *, int>> &order,
+                                             bool singlePreferredCodec,
+                                             const char *callId,
+                                             const char *audioMedia) {
+	std::string result;
+	LinphoneCoreManager *laure = new_local_udp_core();
+	linphone_config_set_int(linphone_core_get_config(laure->lc), "sip", "answer_single_preferred_codec",
+	                        singlePreferredCodec ? 1 : 0);
+	set_audio_codec_order(laure->lc, order);
+
+	std::string sdp = std::string("v=0\r\n"
+	                              "o=carrier 1 1 IN IP4 127.0.0.1\r\n"
+	                              "s=-\r\n"
+	                              "c=IN IP4 127.0.0.1\r\n"
+	                              "t=0 0\r\n") +
+	                  audioMedia;
+	std::string invite = std::string("INVITE sip:laure@127.0.0.1 SIP/2.0\r\n"
+	                                 "Via: SIP/2.0/UDP 127.0.0.1:5999;branch=z9hG4bK") +
+	                     callId +
+	                     "\r\n"
+	                     "Max-Forwards: 70\r\n"
+	                     "From: <sip:carrier@127.0.0.1>;tag=carrier\r\n"
+	                     "To: <sip:laure@127.0.0.1>\r\n"
+	                     "Call-ID: " +
+	                     callId +
+	                     "\r\n"
+	                     "CSeq: 1 INVITE\r\n"
+	                     "Contact: <sip:carrier@127.0.0.1:5999>\r\n"
+	                     "Content-Type: application/sdp\r\n"
+	                     "Content-Length: " +
+	                     std::to_string(sdp.size()) + "\r\n\r\n" + sdp;
+
+	LinphoneTransports *tp = linphone_core_get_transports_used(laure->lc);
+	BC_ASSERT_TRUE(liblinphone_tester_send_data(invite.c_str(), invite.size(), "127.0.0.1",
+	                                            linphone_transports_get_udp_port(tp), SOCK_DGRAM) > 0);
+	linphone_transports_unref(tp);
+
+	BC_ASSERT_TRUE(wait_for(laure->lc, NULL, &laure->stat.number_of_LinphoneCallIncomingReceived, 1));
+	LinphoneCall *call = linphone_core_get_current_call(laure->lc);
+	if (BC_ASSERT_PTR_NOT_NULL(call)) {
+		linphone_call_accept(call);
+		BC_ASSERT_TRUE(wait_for(laure->lc, NULL, &laure->stat.number_of_LinphoneCallStreamsRunning, 1));
+		result = audio_payloads(_linphone_call_get_result_desc(call));
+		linphone_call_terminate(call);
+		BC_ASSERT_TRUE(wait_for(laure->lc, NULL, &laure->stat.number_of_LinphoneCallEnd, 1));
+	}
+	linphone_core_manager_destroy(laure);
+	return result;
+}
+
+static const char *g711_offer = "m=audio 7078 RTP/AVP 0 8 101\r\n"
+                                "a=rtpmap:0 PCMU/8000\r\n"
+                                "a=rtpmap:8 PCMA/8000\r\n"
+                                "a=rtpmap:101 telephone-event/8000\r\n"
+                                "a=fmtp:101 0-15\r\n";
+
+static void answer_single_preferred_codec_off_keeps_every_match(void) {
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, false, "single-codec-off", g711_offer);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,PCMA/8000:8,telephone-event/8000:101");
+	}
+}
+
+static void answer_single_preferred_codec_uses_local_order(void) {
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, true, "single-codec-order", g711_offer);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMA/8000:8,telephone-event/8000:101");
+	}
+}
+
+static void answer_single_preferred_codec_falls_back_to_next_preference(void) {
+	const char *pcmuOnly = "m=audio 7078 RTP/AVP 0 101\r\n"
+	                       "a=rtpmap:0 PCMU/8000\r\n"
+	                       "a=rtpmap:101 telephone-event/8000\r\n";
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"PCMA", 8000}, {"PCMU", 8000}}, true, "single-codec-fallback", pcmuOnly);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,telephone-event/8000:101");
+	}
+}
+
+static void answer_single_preferred_codec_keeps_matching_telephone_event(void) {
+	LinphoneCoreManager *probe = new_local_udp_core();
+	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
+	linphone_core_manager_destroy(probe);
+	if (!opus) {
+		ms_warning("opus is not built, skipping");
+		return;
+	}
+	/* Two clock rates and a telephone-event at each, like an AMR-WB carrier offer (16k and 8k). */
+	const char *twoRates = "m=audio 7078 RTP/AVP 96 0 101 102\r\n"
+	                       "a=rtpmap:96 opus/48000/2\r\n"
+	                       "a=rtpmap:0 PCMU/8000\r\n"
+	                       "a=rtpmap:101 telephone-event/8000\r\n"
+	                       "a=rtpmap:102 telephone-event/48000\r\n";
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true, "single-codec-wideband", twoRates);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/48000:102");
+	}
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"PCMU", 8000}, {"opus", 48000}}, true, "single-codec-narrowband", twoRates);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "PCMU/8000:0,telephone-event/8000:101");
+	}
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, false, "single-codec-off-two-rates", twoRates);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(),
+		                       "opus/48000:96,PCMU/8000:0,telephone-event/8000:101,telephone-event/48000:102");
+	}
+}
+
+/* Telephone-events of the local offer for an outgoing call from a core offering opus (48k) and PCMU (8k). */
+static std::string offered_telephone_events(int singleRate) {
+	std::string result;
+	LinphoneCoreManager *laure = new_local_udp_core();
+	linphone_config_set_int(linphone_core_get_config(laure->lc), "sip", "offer_single_telephone_event_rate",
+	                        singleRate);
+	set_audio_codec_order(laure->lc, {{"opus", 48000}, {"PCMU", 8000}});
+	LinphoneCall *call = linphone_core_invite(laure->lc, "sip:nobody@127.0.0.1:5999");
+	if (BC_ASSERT_PTR_NOT_NULL(call)) {
+		result = audio_payloads(_linphone_call_get_local_desc(call), true);
+		linphone_call_terminate(call);
+		BC_ASSERT_TRUE(wait_for_until(laure->lc, NULL, &laure->stat.number_of_LinphoneCallReleased, 1, 36000));
+	}
+	linphone_core_manager_destroy(laure);
+	return result;
+}
+
+static void offer_single_telephone_event_rate(void) {
+	LinphoneCoreManager *probe = new_local_udp_core();
+	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
+	linphone_core_manager_destroy(probe);
+	if (!opus) {
+		ms_warning("opus is not built, skipping");
+		return;
+	}
+	const std::string defaults = offered_telephone_events(0);
+	BC_ASSERT_EQUAL((int)std::count(defaults.cbegin(), defaults.cend(), ','), 1, int, "%d");
+	BC_ASSERT_TRUE(defaults.find("telephone-event/48000:101") != std::string::npos);
+	BC_ASSERT_TRUE(defaults.find("telephone-event/8000:") != std::string::npos);
+
+	/* The single telephone-event takes the preferred number (101) instead of a dynamic one. */
+	{
+		const std::string payloads = offered_telephone_events(8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "telephone-event/8000:101");
+	}
+
+	/* No enabled codec at 16 kHz: telephone-events are generated as usual. */
+	{
+		const std::string payloads = offered_telephone_events(16000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), defaults.c_str());
+	}
+}
+
 static void filter_recv_fmtp() {
 	char *filtered_recv_fmtp = liblinphone_tester_filter_recv_fmtp("stereo=1;sprop-stereo=1");
 	BC_ASSERT_STRING_EQUAL(filtered_recv_fmtp, "stereo=1;sprop-stereo=1");
@@ -1318,6 +1541,14 @@ static test_t offeranswer_tests[] = {
     TEST_NO_TAG("Call with video codec priority policy auto", call_with_video_codec_priority_policy),
 #endif
     TEST_NO_TAG("Filter recv fmtp", filter_recv_fmtp),
+    TEST_NO_TAG("Answer single preferred codec off keeps every match",
+                answer_single_preferred_codec_off_keeps_every_match),
+    TEST_NO_TAG("Answer single preferred codec uses local order", answer_single_preferred_codec_uses_local_order),
+    TEST_NO_TAG("Answer single preferred codec falls back to next preference",
+                answer_single_preferred_codec_falls_back_to_next_preference),
+    TEST_NO_TAG("Answer single preferred codec keeps matching telephone-event",
+                answer_single_preferred_codec_keeps_matching_telephone_event),
+    TEST_NO_TAG("Offer single telephone-event rate", offer_single_telephone_event_rate),
 };
 
 test_suite_t offeranswer_test_suite = {"Offer-answer",
