@@ -18,10 +18,15 @@ This changelog file was started on October 2019. Previous changes were more or l
   activities permanently, even if the PUBLISH expires.
 - Allow multiple cores to work with a common chatroom database.
 - `[sip] answer_single_preferred_codec` (default 0): answer an audio offer with only the first enabled codec,
-  in local order, that the offer contains, plus the telephone-event at its clock rate. When the offer contains
-  none of the enabled codecs the answer is built as before. Read on every negotiation.
+  in local order, that the offer contains, plus one telephone-event the offer also contains: at that codec's
+  clock rate if offered, otherwise at the clock rate of another enabled codec (for instance telephone-event/8000
+  next to AMR-WB/16000). When answering a re-INVITE, the codec in use is kept while it is still offered. When the
+  offer contains none of the enabled codecs the answer is built as before. Read on every negotiation. It only
+  applies to answers: offers we send, including re-INVITEs for hold, resume or session refresh, still carry
+  every enabled codec.
 - `[sip] offer_single_telephone_event_rate` (default 0): when offering, generate a single telephone-event at
-  this clock rate instead of one per clock rate, if an enabled codec uses that rate. Read on every negotiation.
+  this clock rate instead of one per clock rate, if an enabled codec uses that rate. Applies to the initial
+  INVITE and to our re-INVITEs. Read on every negotiation.
 
 ### Changes
 - Optimize contact importation by performing the vcards parsing asynchronously in a background thread, and by optimizing the parser and the database storage.
