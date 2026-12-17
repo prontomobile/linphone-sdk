@@ -172,6 +172,12 @@ static void sender_uninit(MSFilter *f) {
 
 static int sender_telephone_event_supported(MSFilter *f, BCTBX_UNUSED(void *_)) {
 	SenderData *d = (SenderData *)f->data;
+	/* The stream may have picked a telephone-event at another clock rate (telephone-event/8000 with a 16 kHz
+	 * codec, see get_usable_telephone_event() in audiostream.c). DTMF is sent on it, so it is supported. */
+	if (d->session->tev_send_pt != -1) {
+		PayloadType *tev = rtp_profile_get_payload(d->session->snd.profile, d->session->tev_send_pt);
+		if (tev && tev->mime_type && strcasecmp(tev->mime_type, "telephone-event") == 0) return TRUE;
+	}
 	return -1 < rtp_profile_find_payload_number(d->session->snd.profile, "telephone-event", d->rate, 1);
 };
 
