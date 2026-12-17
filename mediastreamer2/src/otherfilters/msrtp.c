@@ -176,7 +176,9 @@ static int sender_telephone_event_supported(MSFilter *f, BCTBX_UNUSED(void *_)) 
 	 * codec, see get_usable_telephone_event() in audiostream.c). DTMF is sent on it, so it is supported. */
 	if (d->session->tev_send_pt != -1) {
 		PayloadType *tev = rtp_profile_get_payload(d->session->snd.profile, d->session->tev_send_pt);
-		if (tev && tev->mime_type && strcasecmp(tev->mime_type, "telephone-event") == 0) return TRUE;
+		if (tev && tev->mime_type && strcasecmp(tev->mime_type, "telephone-event") == 0 &&
+		    (tev->flags & PAYLOAD_TYPE_FLAG_CAN_SEND))
+			return TRUE;
 	}
 	return -1 < rtp_profile_find_payload_number(d->session->snd.profile, "telephone-event", d->rate, 1);
 };

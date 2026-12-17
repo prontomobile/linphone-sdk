@@ -1451,7 +1451,8 @@ int audio_stream_start_from_io(AudioStream *stream,
 	} else {
 		stream->dtmfgen_rtp = NULL;
 	}
-	if (tev_pt != -1) rtp_session_set_send_telephone_event_payload_type(rtps, tev_pt);
+	/* Always set, -1 included, so a restarted stream never keeps the previous negotiation's payload type. */
+	rtp_session_set_send_telephone_event_payload_type(rtps, tev_pt);
 
 	if ((stream->features & AUDIO_STREAM_FEATURE_BAUDOT) &&
 	    ((strcasecmp(pt->mime_type, "pcmu") == 0) || (strcasecmp(pt->mime_type, "pcma") == 0))) {
