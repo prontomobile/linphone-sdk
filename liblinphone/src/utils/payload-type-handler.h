@@ -79,9 +79,10 @@ public:
 	/**
 	 * Applies to audio lists built by makeCodecsList() afterwards. When an enabled codec uses clockRate, only
 	 * one telephone-event, at clockRate, is generated. Otherwise telephone-events are generated as usual, one
-	 * per clock rate. 0 (the default) disables it.
+	 * per clock rate. 0 (the default) disables it. With force, the single telephone-event at clockRate is
+	 * generated even when no enabled codec uses clockRate (used when answering an offer that has it).
 	 */
-	void restrictTelephoneEventToClockRate(int clockRate);
+	void restrictTelephoneEventToClockRate(int clockRate, bool force = false);
 
 private:
 	static int findPayloadTypeNumber(const std::list<OrtpPayloadType *> &assigned, const OrtpPayloadType *pt);
@@ -102,6 +103,7 @@ private:
 
 	const std::list<OrtpPayloadType *> *mAnswerRemoteOffer = nullptr;
 	int mTelephoneEventClockRate = 0;
+	bool mForceTelephoneEventClockRate = false;
 
 	static const int udpHeaderSize;
 	static const int rtpHeaderSize;

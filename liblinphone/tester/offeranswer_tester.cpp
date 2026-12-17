@@ -1294,11 +1294,14 @@ static std::string audio_payloads(const SalMediaDescription *md, bool telephoneE
 static std::string answer_payloads_for_offer(const std::vector<std::pair<const char *, int>> &order,
                                              bool singlePreferredCodec,
                                              const char *callId,
-                                             const char *audioMedia) {
+                                             const char *audioMedia,
+                                             int answerTelephoneEventRate = 0) {
 	std::string result;
 	LinphoneCoreManager *laure = new_local_udp_core();
 	linphone_config_set_int(linphone_core_get_config(laure->lc), "sip", "answer_single_preferred_codec",
 	                        singlePreferredCodec ? 1 : 0);
+	linphone_config_set_int(linphone_core_get_config(laure->lc), "sip", "answer_telephone_event_rate",
+	                        answerTelephoneEventRate);
 	set_audio_codec_order(laure->lc, order);
 
 	std::string sdp = std::string("v=0\r\n"
@@ -1403,6 +1406,43 @@ static void answer_single_preferred_codec_keeps_matching_telephone_event(void) {
 		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, false, "single-codec-off-two-rates", twoRates);
 		BC_ASSERT_STRING_EQUAL(payloads.c_str(),
 		                       "opus/48000:96,PCMU/8000:0,telephone-event/8000:101,telephone-event/48000:102");
+	}
+}
+
+static void answer_telephone_event_rate(void) {
+	LinphoneCoreManager *probe = new_local_udp_core();
+	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
+	linphone_core_manager_destroy(probe);
+	if (!opus) {
+		ms_warning("opus is not built, skipping");
+		return;
+	}
+	/* Wideband codec plus a telephone-event at 8k and at the codec's rate, like an AMR-WB carrier offer. */
+	const char *twoRates = "m=audio 7078 RTP/AVP 96 0 101 102\r\n"
+	                       "a=rtpmap:96 opus/48000/2\r\n"
+	                       "a=rtpmap:0 PCMU/8000\r\n"
+	                       "a=rtpmap:101 telephone-event/8000\r\n"
+	                       "a=rtpmap:102 telephone-event/48000\r\n";
+	/* With the single-codec answer: the wideband codec is answered with telephone-event/8000 only. */
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true, "answer-tev-8k-single", twoRates, 8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/8000:101");
+	}
+	/* Without it: every matching codec, and still only telephone-event/8000. */
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, false, "answer-tev-8k-all", twoRates, 8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,PCMU/8000:0,telephone-event/8000:101");
+	}
+	/* The offer has no telephone-event/8000: telephone-events are answered as usual. */
+	{
+		const char *wideOnly = "m=audio 7078 RTP/AVP 96 102\r\n"
+		                       "a=rtpmap:96 opus/48000/2\r\n"
+		                       "a=rtpmap:102 telephone-event/48000\r\n";
+		const std::string payloads = answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true,
+		                                                       "answer-tev-8k-not-offered", wideOnly, 8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/48000:102");
 	}
 }
 
@@ -1549,6 +1589,7 @@ static test_t offeranswer_tests[] = {
     TEST_NO_TAG("Answer single preferred codec keeps matching telephone-event",
                 answer_single_preferred_codec_keeps_matching_telephone_event),
     TEST_NO_TAG("Offer single telephone-event rate", offer_single_telephone_event_rate),
+    TEST_NO_TAG("Answer telephone-event rate", answer_telephone_event_rate),
 };
 
 test_suite_t offeranswer_test_suite = {"Offer-answer",

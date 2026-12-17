@@ -22,6 +22,9 @@ This changelog file was started on October 2019. Previous changes were more or l
   none of the enabled codecs the answer is built as before. Read on every negotiation.
 - `[sip] offer_single_telephone_event_rate` (default 0): when offering, generate a single telephone-event at
   this clock rate instead of one per clock rate, if an enabled codec uses that rate. Read on every negotiation.
+- `[sip] answer_telephone_event_rate` (default 0): when answering an offer that has a telephone-event at this
+  clock rate, answer with only that telephone-event, even if the chosen codec uses another rate (for example
+  AMR-WB with telephone-event/8000). Otherwise unchanged. Read on every negotiation.
 
 ### Changes
 - Optimize contact importation by performing the vcards parsing asynchronously in a background thread, and by optimizing the parser and the database storage.
