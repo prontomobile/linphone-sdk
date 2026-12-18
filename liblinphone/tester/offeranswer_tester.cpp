@@ -1294,11 +1294,14 @@ static std::string audio_payloads(const SalMediaDescription *md, bool telephoneE
 static std::string answer_payloads_for_offer(const std::vector<std::pair<const char *, int>> &order,
                                              bool singlePreferredCodec,
                                              const char *callId,
-                                             const char *audioMedia) {
+                                             const char *audioMedia,
+                                             int answerTelephoneEventRate = 0) {
 	std::string result;
 	LinphoneCoreManager *laure = new_local_udp_core();
 	linphone_config_set_int(linphone_core_get_config(laure->lc), "sip", "answer_single_preferred_codec",
 	                        singlePreferredCodec ? 1 : 0);
+	linphone_config_set_int(linphone_core_get_config(laure->lc), "sip", "answer_telephone_event_rate",
+	                        answerTelephoneEventRate);
 	set_audio_codec_order(laure->lc, order);
 
 	std::string sdp = std::string("v=0\r\n"
@@ -1404,6 +1407,101 @@ static void answer_single_preferred_codec_keeps_matching_telephone_event(void) {
 		BC_ASSERT_STRING_EQUAL(payloads.c_str(),
 		                       "opus/48000:96,PCMU/8000:0,telephone-event/8000:101,telephone-event/48000:102");
 	}
+}
+
+static void answer_telephone_event_rate(void) {
+	LinphoneCoreManager *probe = new_local_udp_core();
+	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
+	linphone_core_manager_destroy(probe);
+	if (!opus) {
+		ms_warning("opus is not built, skipping");
+		return;
+	}
+	/* Wideband codec plus a telephone-event at 8k and at the codec's rate, like an AMR-WB carrier offer. */
+	const char *twoRates = "m=audio 7078 RTP/AVP 96 0 101 102\r\n"
+	                       "a=rtpmap:96 opus/48000/2\r\n"
+	                       "a=rtpmap:0 PCMU/8000\r\n"
+	                       "a=rtpmap:101 telephone-event/8000\r\n"
+	                       "a=rtpmap:102 telephone-event/48000\r\n";
+	/* With the single-codec answer: the wideband codec is answered with telephone-event/8000 only. */
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true, "answer-tev-8k-single", twoRates, 8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/8000:101");
+	}
+	/* Without it: every matching codec, and still only telephone-event/8000. */
+	{
+		const std::string payloads =
+		    answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, false, "answer-tev-8k-all", twoRates, 8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,PCMU/8000:0,telephone-event/8000:101");
+	}
+	/* The offer has no telephone-event/8000: telephone-events are answered as usual. */
+	{
+		const char *wideOnly = "m=audio 7078 RTP/AVP 96 102\r\n"
+		                       "a=rtpmap:96 opus/48000/2\r\n"
+		                       "a=rtpmap:102 telephone-event/48000\r\n";
+		const std::string payloads = answer_payloads_for_offer({{"opus", 48000}, {"PCMU", 8000}}, true,
+		                                                       "answer-tev-8k-not-offered", wideOnly, 8000);
+		BC_ASSERT_STRING_EQUAL(payloads.c_str(), "opus/48000:96,telephone-event/48000:102");
+	}
+}
+
+/*
+ * The callee answers opus (48k) with telephone-event/8000 only. DTMF must flow both ways on it, and with SIP INFO
+ * also enabled the callee must not send each digit a second time over INFO.
+ */
+static void answer_telephone_event_rate_dtmf(void) {
+	LinphoneCoreManager *probe = new_local_udp_core();
+	const bool_t opus = has_audio_codec(probe->lc, "opus", 48000);
+	linphone_core_manager_destroy(probe);
+	if (!opus) {
+		ms_warning("opus is not built, skipping");
+		return;
+	}
+	LinphoneCoreManager *pauline = new_local_udp_core();
+	LinphoneCoreManager *laure = new_local_udp_core();
+	set_audio_codec_order(pauline->lc, {{"opus", 48000}, {"PCMU", 8000}});
+	set_audio_codec_order(laure->lc, {{"opus", 48000}, {"PCMU", 8000}});
+	LinphoneConfig *laureConfig = linphone_core_get_config(laure->lc);
+	linphone_config_set_int(laureConfig, "sip", "answer_single_preferred_codec", 1);
+	linphone_config_set_int(laureConfig, "sip", "answer_telephone_event_rate", 8000);
+	linphone_core_set_use_rfc2833_for_dtmf(laure->lc, TRUE);
+	linphone_core_set_use_info_for_dtmf(laure->lc, TRUE);
+
+	LinphoneTransports *tp = linphone_core_get_transports_used(laure->lc);
+	const std::string uri = "sip:laure@127.0.0.1:" + std::to_string(linphone_transports_get_udp_port(tp));
+	linphone_transports_unref(tp);
+
+	LinphoneCall *paulineCall = linphone_core_invite(pauline->lc, uri.c_str());
+	BC_ASSERT_PTR_NOT_NULL(paulineCall);
+	BC_ASSERT_TRUE(wait_for(pauline->lc, laure->lc, &laure->stat.number_of_LinphoneCallIncomingReceived, 1));
+	LinphoneCall *laureCall = linphone_core_get_current_call(laure->lc);
+	if (BC_ASSERT_PTR_NOT_NULL(laureCall) && paulineCall) {
+		linphone_call_accept(laureCall);
+		BC_ASSERT_TRUE(wait_for(pauline->lc, laure->lc, &laure->stat.number_of_LinphoneCallStreamsRunning, 1));
+		BC_ASSERT_TRUE(wait_for(pauline->lc, laure->lc, &pauline->stat.number_of_LinphoneCallStreamsRunning, 1));
+		const std::string negotiated = audio_payloads(_linphone_call_get_result_desc(laureCall));
+		/* The offer's own number for telephone-event/8000, whatever it is. */
+		BC_ASSERT_TRUE(negotiated.rfind("opus/48000:96,telephone-event/8000:", 0) == 0);
+		BC_ASSERT_EQUAL((int)std::count(negotiated.cbegin(), negotiated.cend(), ','), 1, int, "%d");
+
+		linphone_call_send_dtmf(laureCall, '1');
+		BC_ASSERT_TRUE(wait_for_until(pauline->lc, laure->lc, &pauline->stat.dtmf_count, 1, 5000));
+		linphone_call_send_dtmf(paulineCall, '2');
+		BC_ASSERT_TRUE(wait_for_until(pauline->lc, laure->lc, &laure->stat.dtmf_count, 1, 5000));
+		/* Give a duplicate over SIP INFO time to arrive. */
+		int never = 0;
+		wait_for_until(pauline->lc, laure->lc, &never, 1, 2000);
+		BC_ASSERT_EQUAL(pauline->stat.dtmf_count, 1, int, "%d");
+		BC_ASSERT_EQUAL(laure->stat.dtmf_count, 1, int, "%d");
+		BC_ASSERT_STRING_EQUAL(pauline->stat.dtmf_list_received, "1");
+		BC_ASSERT_STRING_EQUAL(laure->stat.dtmf_list_received, "2");
+
+		linphone_call_terminate(laureCall);
+		BC_ASSERT_TRUE(wait_for(pauline->lc, laure->lc, &pauline->stat.number_of_LinphoneCallEnd, 1));
+	}
+	linphone_core_manager_destroy(laure);
+	linphone_core_manager_destroy(pauline);
 }
 
 /* Telephone-events of the local offer for an outgoing call from a core offering opus (48k) and PCMU (8k). */
@@ -1549,6 +1647,8 @@ static test_t offeranswer_tests[] = {
     TEST_NO_TAG("Answer single preferred codec keeps matching telephone-event",
                 answer_single_preferred_codec_keeps_matching_telephone_event),
     TEST_NO_TAG("Offer single telephone-event rate", offer_single_telephone_event_rate),
+    TEST_NO_TAG("Answer telephone-event rate", answer_telephone_event_rate),
+    TEST_NO_TAG("Answer telephone-event rate DTMF", answer_telephone_event_rate_dtmf),
 };
 
 test_suite_t offeranswer_test_suite = {"Offer-answer",

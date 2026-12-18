@@ -193,6 +193,19 @@ PayloadTypeHandler::createTelephoneEventPayloadTypes(const std::list<OrtpPayload
 	const bool singleRate = (mTelephoneEventClockRate > 0) &&
 	                        std::any_of(codecs.cbegin(), codecs.cend(),
 	                                    [this](const auto &pt) { return pt->clock_rate == mTelephoneEventClockRate; });
+	if (mTelephoneEventClockRate > 0 && mForceTelephoneEventClockRate && !singleRate && !codecs.empty()) {
+		// No enabled codec uses this rate (e.g. AMR-WB answered with telephone-event/8000). mediastreamer sends
+		// DTMF on a telephone-event/8000 when none matches the codec rate (RFC 4733 2.1 fallback).
+		OrtpPayloadType *tev = payload_type_clone(&payload_type_telephone_event);
+		tev->clock_rate = mTelephoneEventClockRate;
+		if (isPayloadTypeNumberAvailable(codecs, prefered_telephone_event_number, nullptr)) {
+			payload_type_set_number(tev, prefered_telephone_event_number);
+		} else {
+			payload_type_set_number(tev, -1);
+		}
+		result.push_back(tev);
+		return result;
+	}
 	for (const auto &pt : codecs) {
 		if (singleRate && pt->clock_rate != mTelephoneEventClockRate) continue;
 		if (hasTelephoneEventPayloadType(result, pt->clock_rate)) continue;
@@ -384,8 +397,9 @@ void PayloadTypeHandler::restrictAnswerToFirstOfferedCodec(const std::list<OrtpP
 	mAnswerRemoteOffer = remoteOffer;
 }
 
-void PayloadTypeHandler::restrictTelephoneEventToClockRate(int clockRate) {
+void PayloadTypeHandler::restrictTelephoneEventToClockRate(int clockRate, bool force) {
 	mTelephoneEventClockRate = clockRate;
+	mForceTelephoneEventClockRate = force;
 }
 
 void PayloadTypeHandler::keepFirstOfferedCodec(std::list<OrtpPayloadType *> &codecs) {

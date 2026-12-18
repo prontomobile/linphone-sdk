@@ -2791,11 +2791,23 @@ void MediaSessionPrivate::makeLocalMediaDescription(bool localIsOfferer,
 		if (localIsOfferer) {
 			pth.restrictTelephoneEventToClockRate(
 			    linphone_config_get_int(config, "sip", "offer_single_telephone_event_rate", 0));
-		} else if (remoteAudioStreamIdx >= 0 &&
-		           linphone_config_get_int(config, "sip", "answer_single_preferred_codec", 0)) {
+		} else if (remoteAudioStreamIdx >= 0) {
 			const auto remoteAudioStream = remoteMd->getStreamAtIdx(static_cast<unsigned int>(remoteAudioStreamIdx));
 			if (remoteAudioStream.has_value()) {
-				pth.restrictAnswerToFirstOfferedCodec(&(*remoteAudioStream)->getPayloads());
+				const auto &offered = (*remoteAudioStream)->getPayloads();
+				if (linphone_config_get_int(config, "sip", "answer_single_preferred_codec", 0)) {
+					pth.restrictAnswerToFirstOfferedCodec(&offered);
+				}
+				// Answer with only the telephone-event at this rate, whatever the chosen codec's rate, when the
+				// offer has one. Otherwise telephone-events are generated as usual.
+				const int answerTevRate = linphone_config_get_int(config, "sip", "answer_telephone_event_rate", 0);
+				if (answerTevRate > 0 &&
+				    std::any_of(offered.cbegin(), offered.cend(), [answerTevRate](const OrtpPayloadType *pt) {
+					    return pt->mime_type && strcasecmp(pt->mime_type, "telephone-event") == 0 &&
+					           pt->clock_rate == answerTevRate;
+				    })) {
+					pth.restrictTelephoneEventToClockRate(answerTevRate, true);
+				}
 			}
 		}
 		auto audioCodecs = pth.makeCodecsList(SalAudio, getParams()->getAudioBandwidthLimit(), -1,
