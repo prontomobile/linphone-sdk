@@ -47,7 +47,8 @@ jobs:
             if [ ! -x "$sdkmanager_bin" ]; then
               sdkmanager_bin="$(command -v sdkmanager)"
             fi
-            yes | "$sdkmanager_bin" --sdk_root="$sdk_root" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null
+            # pipefail off so yes's SIGPIPE doesn't fail the step; sdkmanager's status still does.
+            (set +o pipefail; yes | "$sdkmanager_bin" --sdk_root="$sdk_root" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null)
           fi
           if [ ! -f "$ndk_dir/source.properties" ]; then
             echo "NDK $ANDROID_NDK_VERSION not found at $ndk_dir after install"
