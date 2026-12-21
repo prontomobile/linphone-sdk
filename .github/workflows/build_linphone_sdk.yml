@@ -8,6 +8,11 @@ on:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    env:
+      # Must stay <= the NDK used by pronto-expo's React Native (0.88.0 -> 27.1.12297006),
+      # otherwise liblinphone.so links libc++_shared.so symbols the app's copy does not have
+      # (UnsatisfiedLinkError at load time). Never use $ANDROID_NDK_LATEST_HOME.
+      ANDROID_NDK_VERSION: "27.1.12297006"
     steps:
       - name: Checkout repository and submodules
         uses: actions/checkout@v4
@@ -29,8 +34,34 @@ jobs:
 
       - name: Set up Android NDK
         run: |
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
-          echo "Using NDK: $ANDROID_NDK_LATEST_HOME"
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo "Neither ANDROID_SDK_ROOT nor ANDROID_HOME is set"
+            exit 1
+          fi
+          ndk_dir="$sdk_root/ndk/$ANDROID_NDK_VERSION"
+          if [ ! -f "$ndk_dir/source.properties" ]; then
+            echo "NDK $ANDROID_NDK_VERSION not on runner, installing via sdkmanager"
+            sdkmanager_bin="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$sdkmanager_bin" ]; then
+              sdkmanager_bin="$(command -v sdkmanager)"
+            fi
+            yes | "$sdkmanager_bin" --sdk_root="$sdk_root" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null
+          fi
+          if [ ! -f "$ndk_dir/source.properties" ]; then
+            echo "NDK $ANDROID_NDK_VERSION not found at $ndk_dir after install"
+            exit 1
+          fi
+          revision="$(sed -n 's/^Pkg\.Revision *= *//p' "$ndk_dir/source.properties")"
+          if [ "$revision" != "$ANDROID_NDK_VERSION" ]; then
+            echo "Expected NDK $ANDROID_NDK_VERSION but $ndk_dir/source.properties says '$revision'"
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_dir" >> "$GITHUB_ENV"
+          echo "Using NDK $revision at $ndk_dir"
+          echo "Android NDK: \`$revision\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure CMake (Android)
         run: |
@@ -44,11 +75,20 @@ jobs:
       - name: Build SDK (Android)
         run: cmake --build build-android --parallel 2
 
+      - name: Record Android build info
+        run: |
+          {
+            echo "android_ndk_version=$ANDROID_NDK_VERSION"
+            echo "commit=$GITHUB_SHA"
+          } > build-android/linphone-sdk/bin/outputs/aar/BUILD_INFO.txt
+
       - name: Upload Android AAR
         uses: actions/upload-artifact@v4
         with:
           name: linphone-sdk-android
-          path: build-android/linphone-sdk/bin/outputs/aar/linphone-sdk-android-release.aar
+          path: |
+            build-android/linphone-sdk/bin/outputs/aar/linphone-sdk-android-release.aar
+            build-android/linphone-sdk/bin/outputs/aar/BUILD_INFO.txt
 
   build-ios:
     runs-on: macos-latest
