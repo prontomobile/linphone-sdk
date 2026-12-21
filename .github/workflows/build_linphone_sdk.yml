@@ -49,11 +49,21 @@ jobs:
             # The hosted runners' SDK lives under root-owned /usr/local.
             as_root=""
             [ -w "$sdk_root" ] || as_root="sudo -E"
-            { yes || true; } | $as_root "$sdkmanager" --sdk_root="$sdk_root" "ndk;$ANDROID_NDK_VERSION" > /dev/null
+            sdkmanager_log="$(mktemp)"
+            if ! { yes || true; } | $as_root "$sdkmanager" --sdk_root="$sdk_root" "ndk;$ANDROID_NDK_VERSION" > "$sdkmanager_log" 2>&1; then
+              echo "sdkmanager failed to install ndk;$ANDROID_NDK_VERSION:"
+              cat "$sdkmanager_log"
+              exit 1
+            fi
           fi
-          if ! grep -q "^Pkg.Revision *= *$ANDROID_NDK_VERSION" "$ndk_dir/source.properties"; then
-            echo "$ndk_dir/source.properties does not report revision $ANDROID_NDK_VERSION"
-            cat "$ndk_dir/source.properties" || true
+          if [ ! -f "$ndk_dir/source.properties" ]; then
+            echo "$ndk_dir/source.properties is missing, NDK $ANDROID_NDK_VERSION is not installed"
+            exit 1
+          fi
+          revision="$(sed -n 's/^Pkg\.Revision *= *//p' "$ndk_dir/source.properties" | tr -d '\r')"
+          if [ "$revision" != "$ANDROID_NDK_VERSION" ]; then
+            echo "$ndk_dir/source.properties reports revision '$revision', expected '$ANDROID_NDK_VERSION'"
+            cat "$ndk_dir/source.properties"
             exit 1
           fi
           cat "$ndk_dir/source.properties"
