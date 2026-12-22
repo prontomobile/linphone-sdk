@@ -8,6 +8,12 @@ on:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    env:
+      # Must stay <= the NDK used by pronto-expo's React Native (0.88.0 uses
+      # 27.1.12297006), otherwise liblinphone.so can depend on libc++_shared.so
+      # symbols missing from the app's copy and fail with UnsatisfiedLinkError.
+      # Mention this version in the release notes of every published AAR.
+      ANDROID_NDK_VERSION: "27.1.12297006"
     steps:
       - name: Checkout repository and submodules
         uses: actions/checkout@v4
@@ -27,10 +33,43 @@ jobs:
           sudo apt-get install -y cmake ninja-build yasm nasm doxygen python3-pip
           pip3 install pystache six --break-system-packages
 
-      - name: Set up Android NDK
+      - name: Set up Android NDK ${{ env.ANDROID_NDK_VERSION }}
         run: |
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
-          echo "Using NDK: $ANDROID_NDK_LATEST_HOME"
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo "Neither ANDROID_SDK_ROOT nor ANDROID_HOME is set on this runner"
+            exit 1
+          fi
+          ndk_dir="$sdk_root/ndk/$ANDROID_NDK_VERSION"
+          if [ ! -f "$ndk_dir/source.properties" ]; then
+            echo "NDK $ANDROID_NDK_VERSION not preinstalled, installing with sdkmanager"
+            sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$sdkmanager" ] || sdkmanager="$(command -v sdkmanager)"
+            # The hosted runners' SDK lives under root-owned /usr/local.
+            as_root=""
+            [ -w "$sdk_root" ] || as_root="sudo -E"
+            sdkmanager_log="$(mktemp)"
+            if ! { yes || true; } | $as_root "$sdkmanager" --sdk_root="$sdk_root" "ndk;$ANDROID_NDK_VERSION" > "$sdkmanager_log" 2>&1; then
+              echo "sdkmanager failed to install ndk;$ANDROID_NDK_VERSION:"
+              cat "$sdkmanager_log"
+              exit 1
+            fi
+          fi
+          if [ ! -f "$ndk_dir/source.properties" ]; then
+            echo "$ndk_dir/source.properties is missing, NDK $ANDROID_NDK_VERSION is not installed"
+            exit 1
+          fi
+          revision="$(sed -n 's/^Pkg\.Revision *= *//p' "$ndk_dir/source.properties" | tr -d '\r')"
+          if [ "$revision" != "$ANDROID_NDK_VERSION" ]; then
+            echo "$ndk_dir/source.properties reports revision '$revision', expected '$ANDROID_NDK_VERSION'"
+            cat "$ndk_dir/source.properties"
+            exit 1
+          fi
+          cat "$ndk_dir/source.properties"
+          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_dir" >> "$GITHUB_ENV"
+          echo "Android NDK: \`$ANDROID_NDK_VERSION\` ($ndk_dir)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure CMake (Android)
         run: |
